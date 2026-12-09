@@ -154,6 +154,15 @@ test('paused app: stop takes effect immediately at the broker boundary', async (
   assert.equal(app.writes, 0);
 });
 
+test('after deleting the profile, Stop stays on and the refusal says to press Resume', async () => {
+  const { broker, app } = setup();
+  await broker.resetProfile();
+  const r = await broker.execute(req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } }));
+  assert.equal(r.errorCode, 'APP_PAUSED');
+  assert.match(r.message ?? '', /Stop is on.*Resume/);
+  assert.equal(app.writes, 0);
+});
+
 test('revoked host permission blocks execution', async () => {
   const { broker, app } = setup({ permitted: false });
   const r = await broker.execute(req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } }));

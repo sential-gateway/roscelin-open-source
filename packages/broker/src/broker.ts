@@ -202,6 +202,8 @@ export class Broker {
     if (cap.riskClass === 'prohibited') return { ok: false, result: this.fail(req, 'PROHIBITED', 'This operation is not allowed.') };
     if (cap.riskClass === 'read') return { ok: false, result: this.fail(req, 'INVALID_ARGS', 'Read capabilities are not executed as actions.') };
     if (this.ports.now() > req.expiresAt) return { ok: false, result: this.fail(req, 'REQUEST_EXPIRED', 'Request expired. Review the current state and try again.') };
+    // Stop (pressed, or set by deleting the profile) says so plainly: "paused in your settings" would send people to the wrong place.
+    if (await this.ports.kv.get<boolean>('stopAll')) return { ok: false, result: this.fail(req, 'APP_PAUSED', 'Stop is on, so Roscelin makes no changes. Press Resume at the top of the panel to allow changes again.') };
     if (await this.ports.isPaused(req.target.appId)) return { ok: false, result: this.fail(req, 'APP_PAUSED', 'This app is paused in your settings.') };
     if (!(await this.ports.hasPermission(req.target.origin))) {
       return { ok: false, result: this.fail(req, 'PERMISSION_MISSING', `No access to ${req.target.origin}.`, ['grant-access']) };
