@@ -50,6 +50,7 @@ To test against a real app, see [docs/vikunja-local-testing.md](docs/vikunja-loc
 - [Security model](docs/security-model.md)
 - [Known limitations](docs/known-limitations.md)
 - [Local Vikunja testing](docs/vikunja-local-testing.md)
+- [Accessibility](ACCESSIBILITY.md): what has been checked, known barriers, and how to report one
 
 ## Contribute
 
