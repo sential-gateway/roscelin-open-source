@@ -9,6 +9,8 @@ export interface Profile {
   contrast: 'standard' | 'high';
   reducedMotion: boolean;
   keyboardFirst: boolean;
+  /** Shortcuts that are a single letter or symbol (n, e, /) when not typing. WCAG 2.1.4: can be turned off. */
+  singleKeyShortcuts: boolean;
   vocabulary: 'plain' | 'technical';
   pinnedControls: string[]; // node keys, e.g. "create-form:reference-tasks.task.create"
   /** Saved surfaces keyed by appId -> name -> serialized UISurface (layout only, no content). */
@@ -24,6 +26,7 @@ export function defaultProfile(): Profile {
     contrast: 'standard',
     reducedMotion: false,
     keyboardFirst: false,
+    singleKeyShortcuts: true,
     vocabulary: 'plain',
     pinnedControls: [],
     savedWorkspaces: {},
@@ -47,6 +50,7 @@ export function migrateProfile(input: unknown): Profile {
   if (i.contrast === 'high' || i.contrast === 'standard') p.contrast = i.contrast;
   if (typeof i.reducedMotion === 'boolean') p.reducedMotion = i.reducedMotion;
   if (typeof i.keyboardFirst === 'boolean') p.keyboardFirst = i.keyboardFirst;
+  if (typeof i.singleKeyShortcuts === 'boolean') p.singleKeyShortcuts = i.singleKeyShortcuts;
   if (i.vocabulary === 'plain' || i.vocabulary === 'technical') p.vocabulary = i.vocabulary;
   if (Array.isArray(i.pinnedControls)) p.pinnedControls = i.pinnedControls.filter((x): x is string => typeof x === 'string').slice(0, 50);
   if (typeof i.savedWorkspaces === 'object' && i.savedWorkspaces !== null) {

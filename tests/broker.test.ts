@@ -80,7 +80,8 @@ test('approval tokens are single-use', async () => {
 
 test('expired approval is rejected', async () => {
   const { broker } = setup();
-  const base = req({ capabilityId: CAPS.create.id, target: target(null), args: { title: 'Late' } });
+  // The request itself is still open (100 s); only the approval (60 s) has run out.
+  const base = req({ capabilityId: CAPS.create.id, target: target(null), args: { title: 'Late' }, expiresAt: Date.now() + 100_000 });
   const a = await broker.issueApproval(base);
   const realNow = Date.now;
   Date.now = () => realNow() + 61_000;
@@ -200,4 +201,87 @@ test('late read-back that observes the write marks it verified (timeout is not f
   const r = await broker.execute(req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } }));
   assert.equal(r.status, 'verified');
   assert.equal(app.writes, 1);
+});
+
+// ---- review time (WCAG 2.2.1): the broker owns the deadline; "More time" is checked and capped there ----
+async function at<T>(offsetMs: number, run: () => Promise<T>): Promise<T> {
+  const realNow = Date.now;
+  const base = realNow();
+  Date.now = () => base + offsetMs;
+  try { return await run(); } finally { Date.now = realNow; }
+}
+
+test('the panel cannot move a request deadline: the broker keeps the one it first saw', async () => {
+  const { broker, app } = setup();
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } }); // 60 s
+  assert.ok((await broker.preview(r)).ok);
+  const late = await at(61_000, () => broker.execute({ ...r, expiresAt: Date.now() + 60_000 }));
+  assert.equal(late.errorCode, 'REQUEST_EXPIRED');
+  assert.equal(app.writes, 0);
+});
+
+test('a request is never open longer than one review period, whatever expiresAt says', async () => {
+  const { broker, app } = setup();
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' }, expiresAt: Date.now() + 3_600_000 });
+  assert.ok((await broker.preview(r)).ok);
+  const late = await at(121_000, () => broker.execute(r));
+  assert.equal(late.errorCode, 'REQUEST_EXPIRED');
+  assert.equal(app.writes, 0);
+});
+
+test('More time: re-checks the request, adds one review period, and the change still applies', async () => {
+  const { broker, app } = setup();
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' }, expiresAt: Date.now() + 120_000 });
+  assert.ok((await broker.preview(r)).ok);
+  const x = await at(100_000, () => broker.extend(r));
+  assert.ok(x.ok, x.message);
+  assert.equal(x.extensionsLeft, 9);
+  const done = await at(200_000, () => broker.execute({ ...r, expiresAt: x.expiresAt! }));
+  assert.equal(done.status, 'verified', done.message);
+  assert.equal(app.writes, 1);
+});
+
+test('More time is refused once the request expired, or when the item changed underneath', async () => {
+  const { broker, app } = setup();
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } });
+  assert.ok((await broker.preview(r)).ok);
+  const tooLate = await at(61_000, () => broker.extend(r));
+  assert.equal(tooLate.ok, false);
+  assert.equal(tooLate.errorCode, 'REQUEST_EXPIRED');
+  const r2 = req({ capabilityId: CAPS.update.id, target: target('t2'), args: { status: 'done' } });
+  assert.ok((await broker.preview(r2)).ok);
+  app.tasks[1].revision = 9;
+  const stale = await broker.extend(r2);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.errorCode, 'STALE_REVISION');
+});
+
+test('More time is capped at ten; after that the person reviews again (a fresh request)', async () => {
+  const { broker } = setup();
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } });
+  assert.ok((await broker.preview(r)).ok);
+  let cur = { ...r };
+  for (let i = 0; i < 10; i++) {
+    const x = await broker.extend(cur);
+    assert.ok(x.ok, `extension ${i + 1}: ${x.message}`);
+    cur = { ...cur, expiresAt: x.expiresAt! };
+  }
+  const eleventh = await broker.extend(cur);
+  assert.equal(eleventh.ok, false);
+  assert.equal(eleventh.extensionsLeft, 0);
+  const fresh = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' } });
+  assert.ok((await broker.extend(fresh)).ok, 'a fresh request gets its own review time');
+});
+
+test('the review period comes from the requestTtlMs port', async () => {
+  const { app, kv } = setup();
+  const { Broker } = await import('../packages/broker/src/broker.ts');
+  const { makeAdapter } = await import('../packages/adapters/src/reference-tasks/ops.ts');
+  const broker = new Broker({ kv, adapters: [makeAdapter({ readState: async () => app.state(), execute: (q) => app.execute(q) })], hasPermission: async () => true, isPaused: async () => false, now: () => Date.now(), randomId: () => crypto.randomUUID(), requestTtlMs: () => 5_000 });
+  const r = req({ capabilityId: CAPS.update.id, target: target('t1'), args: { status: 'done' }, expiresAt: Date.now() + 120_000 });
+  assert.ok((await broker.preview(r)).ok);
+  const x = await at(4_000, () => broker.extend(r));
+  assert.ok(x.ok);
+  assert.ok(Math.abs(x.expiresAt! - (Date.now() + 9_000)) < 500, `${x.expiresAt! - Date.now()}`);
+  assert.equal((await at(15_000, () => broker.execute({ ...r, expiresAt: x.expiresAt! }))).errorCode, 'REQUEST_EXPIRED');
 });

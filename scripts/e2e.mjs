@@ -206,6 +206,47 @@ try {
     return 'focus t1 → t2';
   });
 
+  await check('single-key shortcuts follow the Profile switch (WCAG 2.1.4)', async () => {
+    const key = async (k) => {
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code: `Key${k.toUpperCase()}`, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) }, P);
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: `Key${k.toUpperCase()}`, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) }, P);
+    };
+    const setSwitch = (on) => evaluate(P, `(async () => { document.getElementById('tab-settings').click(); const c = document.querySelector('#settings [name="singleKeyShortcuts"]'); if (c.checked !== ${on}) c.click(); await new Promise(r => setTimeout(r, 200)); document.getElementById('tab-workspace').click(); return c.checked; })()`);
+    assert((await setSwitch(true)) === true, 'switch not on');
+    await evaluate(P, `document.querySelector('#surface li[data-id="t1"]').focus()`);
+    await key('n');
+    const onTarget = await evaluate(P, `document.activeElement?.tagName`);
+    assert(onTarget === 'INPUT', `n with shortcuts on focused ${onTarget}`);
+    assert((await setSwitch(false)) === false, 'switch not off');
+    await evaluate(P, `document.querySelector('#surface li[data-id="t1"]').focus()`);
+    await key('n');
+    const offTarget = await evaluate(P, `document.activeElement?.dataset.id ?? document.activeElement?.tagName`);
+    assert(offTarget === 't1', `n with shortcuts off moved focus to ${offTarget}`);
+    const help = await evaluate(P, `[...document.querySelectorAll('#surface .ai-meta')].map(e => e.textContent).find(t => t.startsWith('Keyboard:')) ?? ''`);
+    await setSwitch(true);
+    return `on: n → input; off: focus stays on the task${help ? `; help: ${help}` : ''}`;
+  });
+
+  await check('review dialog: review time, More time, and Escape cancels with focus kept in the workspace', async () => {
+    await evaluate(P, `document.querySelector('#surface li[data-id="t1"]').click()`);
+    await waitFor(P, `!!document.querySelector('.ai-edit select[name="status"]')`, 'edit form');
+    await evaluate(P, `(() => { const s = document.querySelector('.ai-edit select[name="status"]'); s.value = 'done'; s.dispatchEvent(new Event('change', {bubbles:true})); const b = document.querySelector('.ai-edit button[type="submit"]'); b.focus(); b.click(); })()`);
+    const time = await waitFor(P, `document.getElementById('review').open && document.getElementById('review-time').textContent`, 'review dialog');
+    assert(time.includes('2 minutes') && time.includes('More time'), time);
+    assert(await evaluate(P, `!document.getElementById('review-more').hidden && document.getElementById('review-time').getAttribute('role') === 'status'`), 'More time button or status missing');
+    await evaluate(P, `document.getElementById('review-more').click()`);
+    const more = await waitFor(P, `(t => t.includes('more to decide') ? t : '')(document.getElementById('review-time').textContent)`, 'more time added');
+    await evaluate(P, `document.getElementById('toast').textContent = ''`);
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, P);
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, P);
+    const toast = await waitFor(P, `(t => t.startsWith('Cancelled') ? t : '')(document.getElementById('toast').textContent)`, 'cancel toast');
+    assert(!(await evaluate(P, `document.getElementById('review').open`)), 'dialog still open');
+    const focusIn = await evaluate(P, `document.getElementById('surface').contains(document.activeElement) ? (document.activeElement.getAttribute('data-key') || document.activeElement.tagName) : 'outside: ' + document.activeElement?.tagName`);
+    assert(!focusIn.startsWith('outside'), `focus ${focusIn}`);
+    assert((await appTask('t1', 'status')) !== 'done', 'cancelled change landed');
+    return `${more} · ${toast} · focus on ${focusIn}`;
+  });
+
   await check('edit through workspace changes the real app and is verified by read-back', async () => {
     await evaluate(P, `document.querySelector('#surface li[data-id="t1"]').click()`);
     await waitFor(P, `!!document.querySelector('.ai-edit select[name="status"]')`, 'edit form');

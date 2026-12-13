@@ -430,6 +430,7 @@ function renderNode(n: UINode, ctx: RenderCtx, path: string): HTMLElement | null
     case 'unsupported':
       return h('p', { class: 'ai-unsupported' }, h('strong', {}, `${String(p.operation ?? 'This action')}: unavailable. `), String(p.reason ?? ''));
     case 'shortcut-help':
+      if (ctx.profile.singleKeyShortcuts === false) return h('p', { class: 'ai-meta' }, 'Keyboard: ↑ ↓ or j k to move, Enter to select, Esc to cancel. Single-key shortcuts are off in Profile.');
       return h('p', { class: 'ai-meta' }, 'Keyboard: ↑ ↓ or j k to move, Enter to select, e to edit a field, n for a new task, / to filter, Esc to cancel.');
     default:
       return null;

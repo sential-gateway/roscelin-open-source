@@ -271,6 +271,9 @@ chrome.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: u
         return { ok: true, preview: await broker.preview(msg.request) };
       case 'broker.approve':
         return { ok: true, approval: await broker.issueApproval(msg.request) };
+      case 'broker.extend':
+        // "More time" in the review dialog (WCAG 2.2.1): the broker checks the request again and caps how often time is added.
+        return { ok: true, extension: await broker.extend(msg.request) };
       case 'broker.execute':
         return { ok: true, result: await broker.execute(msg.request) };
       case 'broker.journal':

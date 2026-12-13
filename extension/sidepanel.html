@@ -158,6 +158,8 @@
       </fieldset>
       <label><input type="checkbox" name="reducedMotion"> Reduce motion</label>
       <label><input type="checkbox" name="keyboardFirst"> Keyboard-first layouts</label>
+      <label><input type="checkbox" name="singleKeyShortcuts" aria-describedby="single-keys-help"> Single-key shortcuts (n, e and /)</label>
+      <p class="ai-meta" id="single-keys-help">Keys like n for a new task and / to filter work without Ctrl or Alt. Turn this off if you use speech input or press keys by accident.</p>
       <label><input type="checkbox" name="pauseApp"> Pause <span id="pause-app-name">this app</span> (no reads or actions)</label>
       <p class="ai-row"><button id="disconnect" type="button" hidden>Disconnect Vikunja token</button></p>
     </form>
@@ -185,9 +187,11 @@
   <p id="review-target" class="ai-meta"></p>
   <ul id="review-lines"></ul>
   <p id="review-risk" class="badge"></p>
+  <p id="review-time" class="ai-meta" role="status" aria-live="polite" aria-atomic="true"></p>
   <div class="ai-row">
     <button id="review-confirm" class="primary" type="button"></button>
     <button id="review-cancel" type="button">Cancel</button>
+    <button id="review-more" type="button">More time</button>
   </div>
 </dialog>
 
