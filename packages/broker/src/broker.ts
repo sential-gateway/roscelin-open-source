@@ -54,6 +54,8 @@ export interface BrokerPorts {
   randomId(): string;
   /** Hard timeout for adapter execute; after it the outcome is UNKNOWN, never retried. */
   executeTimeoutMs?: number;
+  /** How long a change request stays open for review, and how much each "More time" adds (default 2 minutes). */
+  requestTtlMs?: () => number;
 }
 
 export interface JournalEntry {
@@ -81,6 +83,16 @@ const APPROVAL_TTL_MS = 60_000;
 const JOURNAL_KEY = 'broker.journal.v1';
 const APPROVALS_KEY = 'broker.approvals.v1';
 
+/**
+ * Review time (WCAG 2.2.1). A change request is open for review for REQUEST_TTL_MS. The broker remembers the deadline
+ * it first saw for each request and enforces that one, so the panel can't move it. "More time" asks the broker, which
+ * checks the request again against the current state and adds one more period, at most MAX_EXTENSIONS times.
+ */
+export const REQUEST_TTL_MS = 120_000;
+export const MAX_EXTENSIONS = 10;
+const DEADLINES_KEY = 'broker.deadlines.v1';
+type Deadline = { deadline: number; extensions: number };
+
 /** Canonical binding of an approval to exact target and material arguments. */
 export function approvalBinding(req: ActionRequest, cap: Capability): string {
   const material: Record<string, unknown> = {};
@@ -107,6 +119,8 @@ export function approvalBinding(req: ActionRequest, cap: Capability): string {
 // This is NOT a cross-process/database lock. Separate KV wrappers over one backing
 // store must not be used as concurrent writers; use a transactional store first.
 const mutationQueues = new WeakMap<KV, Promise<unknown>>();
+// Request deadlines have their own small queue: they are read and written inside checks that already hold the main one.
+const deadlineQueues = new WeakMap<KV, Promise<unknown>>();
 
 export class Broker {
   private ports: BrokerPorts;
@@ -121,6 +135,51 @@ export class Broker {
     const next = previous.then(run, run);
     mutationQueues.set(this.ports.kv, next.then(() => undefined, () => undefined));
     return next;
+  }
+
+  private ttl(): number {
+    const t = this.ports.requestTtlMs?.();
+    return typeof t === 'number' && t > 0 ? t : REQUEST_TTL_MS;
+  }
+
+  /** Read-modify-write the remembered deadlines (pruned of ones long past). */
+  private withDeadlines<T>(run: (all: Record<string, Deadline>) => T): Promise<T> {
+    const previous = deadlineQueues.get(this.ports.kv) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      const all = (await this.ports.kv.get<Record<string, Deadline>>(DEADLINES_KEY)) ?? {};
+      const out = run(all);
+      const now = this.ports.now();
+      for (const [k, v] of Object.entries(all)) if (v.deadline < now - 10 * 60_000) delete all[k];
+      await this.ports.kv.set(DEADLINES_KEY, all);
+      return out;
+    });
+    deadlineQueues.set(this.ports.kv, next.then(() => undefined, () => undefined));
+    return next;
+  }
+
+  /** The deadline the broker enforces for a request: the one it first saw, never later than one review period. */
+  private deadlineOf(req: ActionRequest): Promise<Deadline> {
+    return this.withDeadlines((all) => {
+      all[req.actionId] ??= { deadline: Math.min(req.expiresAt, this.ports.now() + this.ttl()), extensions: 0 };
+      return { ...all[req.actionId] };
+    });
+  }
+
+  /**
+   * "More time" for a request still under review: checks it again against the current state (an expired, stale or
+   * no-longer-possible request gets no more time) and moves its deadline to one review period from now.
+   */
+  async extend(raw: unknown): Promise<{ ok: boolean; expiresAt?: number; extensionsLeft?: number; errorCode?: ErrorCode; message: string }> {
+    const c = await this.check(raw);
+    if (!c.ok) return { ok: false, errorCode: c.result.errorCode ?? undefined, message: c.result.message };
+    return this.withDeadlines((all) => {
+      const d = all[c.req.actionId];
+      if (!d) return { ok: false, errorCode: 'REQUEST_EXPIRED' as ErrorCode, message: 'Review this change again first.' };
+      if (d.extensions >= MAX_EXTENSIONS) return { ok: false, errorCode: 'REQUEST_EXPIRED' as ErrorCode, message: 'No more time can be added to this review. Review it again when you’re ready.', extensionsLeft: 0 };
+      d.deadline = this.ports.now() + this.ttl();
+      d.extensions++;
+      return { ok: true, expiresAt: d.deadline, extensionsLeft: MAX_EXTENSIONS - d.extensions, message: 'More time added.' };
+    });
   }
 
   issueApproval(raw: unknown) { return this.serialize(() => this.issueApprovalExclusive(raw)); }
@@ -201,6 +260,8 @@ export class Broker {
     if (cap.appId !== req.target.appId) return { ok: false, result: this.fail(req, 'TARGET_MISMATCH', 'Capability does not belong to the target app.') };
     if (cap.riskClass === 'prohibited') return { ok: false, result: this.fail(req, 'PROHIBITED', 'This operation is not allowed.') };
     if (cap.riskClass === 'read') return { ok: false, result: this.fail(req, 'INVALID_ARGS', 'Read capabilities are not executed as actions.') };
+    // The broker's own deadline for this request (see deadlineOf); the request's expiresAt is checked on the next line.
+    if (this.ports.now() > (await this.deadlineOf(req)).deadline) return { ok: false, result: this.fail(req, 'REQUEST_EXPIRED', 'Request expired. Review the current state and try again.') };
     if (this.ports.now() > req.expiresAt) return { ok: false, result: this.fail(req, 'REQUEST_EXPIRED', 'Request expired. Review the current state and try again.') };
     if (await this.ports.isPaused(req.target.appId)) return { ok: false, result: this.fail(req, 'APP_PAUSED', 'This app is paused in your settings.') };
     if (!(await this.ports.hasPermission(req.target.origin))) {

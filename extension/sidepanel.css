@@ -21,8 +21,9 @@
   --warn-bg: #f6ecd2; --warn-fg: #5b4310; --danger: #a3261b; --ok: #2e6b12;
   --focus: #5d2e8c;
   --scale: 1; --pad: 10px; --gap: 10px;
-  --step--1: calc(12.5px * var(--scale)); --step-0: calc(14px * var(--scale)); --step-1: calc(16.8px * var(--scale));
-  --step-2: calc(20px * var(--scale));
+  /* rem, so text also follows the browser's own text size (chrome://settings/fonts), not only Roscelin's. */
+  --step--1: calc(0.78125rem * var(--scale)); --step-0: calc(0.875rem * var(--scale)); --step-1: calc(1.05rem * var(--scale));
+  --step-2: calc(1.25rem * var(--scale));
   --radius: 10px; --radius-sm: 6px;
   color-scheme: light;
 }
@@ -58,6 +59,10 @@
 * { box-sizing: border-box; }
 /* `hidden` must always win over layout classes (.ai-form, .ai-row and .notice set display). */
 [hidden] { display: none !important; }
+/* WCAG 2.5.8: every disclosure toggle is at least 24 px tall. */
+details > summary { min-height: 24px; padding-block: 2px; }
+/* WCAG 2.4.11: keep focused controls clear of the sticky header and the toast (both heights are set from script). */
+html { scroll-padding-top: var(--sticky-head, 64px); scroll-padding-bottom: calc(var(--toast-h, 0px) + 24px); }
 body {
   margin: 0; background: var(--bg); color: var(--fg);
   font: 400 var(--step-0)/1.5 'Hanken Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -98,7 +103,8 @@ a { color: var(--accent); }
 .shell-head button { background: transparent; color: var(--on-night); border-color: var(--on-night-2); }
 .shell-head button:hover:not([disabled]) { background: rgb(255 255 255 / .1); border-color: var(--on-night); }
 .shell-head button.danger { color: #ffd5cf; border-color: #ffd5cf; }
-main { padding: 12px 14px 88px; }
+/* Room at the end for the toast, however many lines it wraps to (its height is set from script). */
+main { padding: 12px 14px max(88px, calc(var(--toast-h, 0px) + 32px)); }
 .tabs { display: flex; gap: 2px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .tabs button { border: none; border-bottom: 3px solid transparent; border-radius: 0; background: none; min-height: 40px; color: var(--muted); }
 .tabs button:hover:not([disabled]) { background: none; color: var(--fg); }
@@ -112,9 +118,10 @@ main { padding: 12px 14px 88px; }
 .ai-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* ---- the ask bar: the primary entry */
-.intent { display: grid; gap: 8px; margin: 4px 0 12px; }
+.intent { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 4px 0 12px; }
+.intent > * { min-width: 0; }
 .intent > label { font-size: var(--step-1); font-weight: 680; }
-.intent input { flex: 1; min-width: 0; min-height: 40px; border-radius: var(--radius); padding: 8px 12px; }
+.intent input { flex: 1 1 8em; width: 8em; min-width: 0; min-height: 40px; border-radius: var(--radius); padding: 8px 12px; }
 .intent button[type="submit"] { min-height: 40px; border-radius: var(--radius); padding: 6px 16px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chips button { font-size: var(--step--1); min-height: 30px; border-radius: 999px; border-color: transparent; background: var(--accent-tint); color: var(--accent); }
@@ -132,6 +139,7 @@ main { padding: 12px 14px 88px; }
 #proposal-changes:empty { display: none; }
 #proposal-changes { color: var(--fg); background: var(--accent-tint); border-radius: var(--radius-sm); padding: 6px 10px; }
 .surface-bar { justify-content: space-between; margin: 14px 0 6px; }
+.surface-heading { margin: 0; font-size: var(--step-0); font-weight: 650; color: var(--fg); }
 #surface-name { font-weight: 650; color: var(--fg); font-size: var(--step-0); }
 #surface-kind:empty { display: none; }
 .read-aloud-box { margin: 2px 0 8px; }
@@ -146,9 +154,9 @@ main { padding: 12px 14px 88px; }
 .ai-provenance strong { color: var(--fg); font-size: var(--step-0); font-weight: 650; }
 
 /* ---- layout components */
-.ai-stack { display: grid; gap: calc(var(--gap) + 2px); }
+.ai-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--gap) + 2px); }
 .ai-columns { display: grid; gap: var(--gap); grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
-@media (max-width: 420px) { .ai-columns { grid-template-columns: 1fr; } }
+@media (max-width: 420px) { .ai-columns { grid-template-columns: minmax(0, 1fr); } }
 .ai-card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: var(--pad) calc(var(--pad) + 2px); display: grid; gap: var(--gap); align-content: start; }
 .ai-card.pinned { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .ai-card header { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
@@ -233,8 +241,8 @@ dialog::backdrop { background: rgb(34 17 58 / .45); }
 #voice-consent { flex:none; width:auto; margin-top:4px; }
 
 /* ---- accessibility foundation: preserve readable controls instead of scaling the panel */
-.skip-link { position: absolute; left: 12px; top: -100px; z-index: 10; padding: 8px; background: var(--surface); color: var(--fg); }
-.skip-link:focus { top: 4px; }
+.skip-link { position: absolute; left: 12px; top: 0; transform: translateY(-120%); z-index: 10; padding: 8px; max-width: calc(100% - 24px); overflow-wrap: anywhere; background: var(--surface); color: var(--fg); }
+.skip-link:focus { top: 4px; transform: none; }
 .shell-head, .tabs, .ai-card header { flex-wrap: wrap; }
 .ai-stack, .ai-columns, .ai-card, .ai-form { min-width: 0; }
 input, select, textarea { max-width: 100%; min-width: 0; }
@@ -253,3 +261,18 @@ pre, code, .ai-provenance, .ai-meta, .ai-list .f-title { overflow-wrap: anywhere
 .map-controls{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}.map-canvas{height:310px;border-radius:12px;background:#2c2335;overflow:hidden}.map-canvas canvas{display:block;width:100%;height:310px}
 .map-table{overflow:auto}.map-table table{width:100%;border-collapse:collapse}.map-table caption{text-align:left;font-size:.85em;margin:12px 0}.map-table th{font-size:.8em;text-transform:capitalize;text-align:left}.map-table td,.map-table th{padding:7px;border-bottom:1px solid var(--line)}.map-table button{width:100%;min-width:42px}.map-table button[aria-pressed=true]{outline:2px solid var(--accent)}
 .map-task{display:flex;width:100%;text-align:left;flex-direction:column;gap:5px;padding:12px;margin:6px 0;overflow-wrap:anywhere}.map-task span{font-size:.75em;color:var(--muted)}
+
+/* Very narrow or very zoomed (400% browser zoom in the side panel): a header that wraps onto several lines would
+   cover too much of the page if it stayed stuck to the top, so it scrolls away with the page (sidepanel.ts sets this). */
+:root[data-head-static="true"] .shell-head { position: static; }
+.shell-head h1 { min-width: 0; overflow-wrap: anywhere; }
+/* Nothing wider than the panel, however far it is zoomed: long button and tab names wrap. */
+button, summary { max-width: 100%; overflow-wrap: anywhere; }
+.tabs button { min-width: 0; }
+/* Long words and addresses break rather than push the panel sideways at big zoom. */
+body { overflow-wrap: anywhere; }
+/* One-column grids may shrink below their content's widest word; otherwise the column keeps the width of its longest
+   unbreakable piece and the panel scrolls sideways. */
+.refine, .ai-card, .ai-list, .ai-steps, .ai-step, .ai-compare-items, .ai-attention, .ai-form, .journal { grid-template-columns: minmax(0, 1fr); }
+/* A checkbox or radio in a squeezed row keeps its size. */
+input[type=checkbox], input[type=radio] { flex: none; max-width: none; }

@@ -80,49 +80,164 @@ function target(objectId: string | null) {
   };
 }
 
+/** How long a change stays open in the review dialog before it must be checked again (WCAG 2.2.1: "More time" adds more). */
+const REQUEST_TTL_MS = 120_000;
 function buildRequest(capabilityId: string, objectId: string | null, args: Record<string, string>, expectedRevision: number): ActionRequest {
   const now = Date.now();
-  return { actionId: newId(), capabilityId, target: target(objectId), expectedRevision, args, approvalToken: null, createdAt: now, expiresAt: now + 120_000 };
+  return { actionId: newId(), capabilityId, target: target(objectId), expectedRevision, args, approvalToken: null, createdAt: now, expiresAt: now + REQUEST_TTL_MS };
+}
+/** The same change as a new request with its own review time ("Review again" after time ran out). */
+function freshRequest(req: ActionRequest): ActionRequest {
+  const now = Date.now();
+  return { ...req, actionId: newId(), approvalToken: null, createdAt: now, expiresAt: now + REQUEST_TTL_MS };
 }
 
 // ---------- review & execution (extension-owned) ----------
+/** Put keyboard focus back where the person was in the workspace, after it was redrawn (WCAG 2.4.3). */
+function restoreWorkspaceFocus(key: string | null) {
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected && !(active as HTMLButtonElement).disabled) return;
+  const container = $('surface');
+  const same = key ? container.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) : null;
+  const target = same && !(same as HTMLButtonElement).disabled ? same : container.querySelector<HTMLElement>('[data-autofocus]') ?? container;
+  target.focus({ preventScroll: false });
+}
+
+/** "2 minutes" / "30 seconds", for the review time. */
+function spanText(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  return ms >= 60_000 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(ms / 1000)} seconds`;
+}
+function closeReview() {
+  const dlg = $<HTMLDialogElement>('review');
+  if (dlg.open) dlg.close();
+}
+/** Fill the review dialog with a broker preview of one change. */
+function fillReview(req: ActionRequest, p: any) {
+  $('review-title').textContent = p.message;
+  $('review-target').textContent = `${p.display.object ? `“${p.display.object}” in ` : ''}${p.display.document}, ${p.display.app} (${new URL(req.target.origin).host})`;
+  $('review-lines').replaceChildren(...p.lines.map((l: string) => Object.assign(document.createElement('li'), { textContent: l })));
+  $('review-risk').textContent = p.requiresApproval
+    ? `Needs your approval. ${p.capability.reversible ? 'You can change it back in the original app.' : 'Roscelin can\'t undo this; you would remove it in the original app.'}`
+    : `Low risk. You can change it back in the original app.`;
+}
+/**
+ * Wait for the person's decision in the open review dialog, with the review time (WCAG 2.2.1): "More time" is always
+ * there; about 20 seconds before the end a polite status says so. When time runs out nothing is changed, what they
+ * chose stays, and the main button becomes "Review again", which checks the same change again ('again').
+ * The worker's broker holds the real deadline: "More time" asks it, and it checks the change again and caps the count.
+ */
+function reviewChoice(req: ActionRequest, requiresApproval: boolean, again: boolean): Promise<'confirm' | 'cancel' | 'again'> {
+  const dlg = $<HTMLDialogElement>('review');
+  const confirm = $<HTMLButtonElement>('review-confirm');
+  const more = $<HTMLButtonElement>('review-more');
+  const time = $('review-time');
+  const WARN_MS = Math.min(20_000, Math.floor(REQUEST_TTL_MS / 2));
+  // The panel ends the review a second before the worker would, so "Approve" never races the deadline.
+  const end = () => req.expiresAt - 1000;
+  let expired = false;
+  let warnT: ReturnType<typeof setTimeout> | undefined;
+  let endT: ReturnType<typeof setTimeout> | undefined;
+  confirm.textContent = requiresApproval ? 'Approve and apply' : 'Apply change';
+  more.hidden = false;
+  more.disabled = false;
+  const keepFocus = () => { if (document.activeElement === more || !dlg.contains(document.activeElement)) confirm.focus(); };
+  const ranOut = (why = 'Time ran out, so nothing was changed.') => {
+    expired = true;
+    clearTimeout(warnT);
+    clearTimeout(endT);
+    confirm.textContent = 'Review again';
+    keepFocus();
+    more.hidden = true;
+    time.textContent = `${why} What you chose is kept. Choose Review again to check it and decide.`;
+  };
+  const schedule = () => {
+    clearTimeout(warnT);
+    clearTimeout(endT);
+    const left = end() - Date.now();
+    if (left <= 0) { ranOut(); return; }
+    if (left > WARN_MS) warnT = setTimeout(() => { time.textContent = `About ${Math.round(WARN_MS / 1000)} seconds left to decide. Choose More time if you need longer.`; }, left - WARN_MS);
+    endT = setTimeout(() => ranOut(), left);
+  };
+  time.textContent = again ? `Checked again. You have ${spanText(REQUEST_TTL_MS)} to decide.` : `You have ${spanText(REQUEST_TTL_MS)} to decide. Need longer? Choose More time.`;
+  // The control that opened the dialog, by its data-key: a redraw replaces that element, and the browser would then
+  // put the focus at the top of the panel when the dialog closes.
+  const openerKey = (document.activeElement as HTMLElement | null)?.closest('[data-key]')?.getAttribute('data-key') ?? null;
+  return new Promise((resolve) => {
+    const done = (v: 'confirm' | 'cancel' | 'again') => {
+      if (v === 'cancel' && openerKey) setTimeout(() => document.querySelector<HTMLElement>(`#surface [data-key="${CSS.escape(openerKey)}"]`)?.focus({ preventScroll: true }), 0);
+      clearTimeout(warnT);
+      clearTimeout(endT);
+      confirm.onclick = null;
+      more.onclick = null;
+      $('review-cancel').onclick = null;
+      dlg.onclose = null;
+      if (v !== 'again' && dlg.open) dlg.close();
+      resolve(v);
+    };
+    confirm.onclick = () => done(expired ? 'again' : 'confirm');
+    $('review-cancel').onclick = () => done('cancel');
+    dlg.onclose = () => done('cancel');
+    more.onclick = async () => {
+      if (expired || more.disabled) return;
+      more.disabled = true;
+      const r = await send({ type: 'broker.extend', request: req }).catch(() => null);
+      const x = r?.extension;
+      if (expired) return;
+      more.disabled = false;
+      if (!x?.ok) {
+        if (x?.extensionsLeft === 0) { keepFocus(); more.hidden = true; time.textContent = `${x.message}`; return; }
+        ranOut(x?.errorCode === 'REQUEST_EXPIRED' || !x ? 'Time ran out, so nothing was changed.' : `${x.message}`);
+        return;
+      }
+      req.expiresAt = x.expiresAt;
+      schedule();
+      if (x.extensionsLeft === 0) {
+        keepFocus();
+        more.hidden = true;
+        time.textContent = `You have ${spanText(REQUEST_TTL_MS)} more. That’s the most time Roscelin can add; after that, review it again.`;
+      } else time.textContent = `You have ${spanText(REQUEST_TTL_MS)} more to decide.${x.extensionsLeft <= 3 ? ` You can add more time ${x.extensionsLeft} more time${x.extensionsLeft === 1 ? '' : 's'}.` : ''}`;
+    };
+    schedule();
+    if (!dlg.open) dlg.showModal();
+    if (!expired) confirm.focus();
+  });
+}
+
 async function review(req: ActionRequest) {
+  // The trigger is redrawn (and disabled while busy), so remember it by its stable key to return focus afterwards.
+  const opener = document.activeElement as HTMLElement | null;
+  const returnKey = opener && $('surface').contains(opener) ? opener.getAttribute('data-key') : null;
   busy = true;
   draw();
   try {
-    const pr = await send({ type: 'broker.preview', request: req });
-    const p = pr?.preview;
-    if (!pr?.ok || !p?.ok) {
-      toast(`Not possible: ${p?.message ?? pr?.error ?? 'unknown error'}`);
-      await refresh();
-      return;
-    }
-    const dlg = $<HTMLDialogElement>('review');
-    $('review-title').textContent = p.message;
-    $('review-target').textContent = `${p.display.object ? `“${p.display.object}” in ` : ''}${p.display.document}, ${p.display.app} (${new URL(req.target.origin).host})`;
-    $('review-lines').replaceChildren(...p.lines.map((l: string) => Object.assign(document.createElement('li'), { textContent: l })));
-    $('review-risk').textContent = p.requiresApproval
-      ? `Needs your approval. ${p.capability.reversible ? 'You can change it back in the original app.' : 'Roscelin can\'t undo this; you would remove it in the original app.'}`
-      : `Low risk. You can change it back in the original app.`;
-    const confirm = $('review-confirm');
-    confirm.textContent = p.requiresApproval ? 'Approve and apply' : 'Apply change';
-    const choice = await new Promise<boolean>((resolve) => {
-      const done = (v: boolean) => {
-        confirm.onclick = null;
-        $('review-cancel').onclick = null;
-        dlg.onclose = null;
-        if (dlg.open) dlg.close();
-        resolve(v);
-      };
-      confirm.onclick = () => done(true);
-      $('review-cancel').onclick = () => done(false);
-      dlg.onclose = () => done(false);
-      dlg.showModal();
-      confirm.focus();
-    });
-    if (!choice) {
-      toast('Cancelled. Nothing changed.');
-      return;
+    let p: any;
+    let again = false;
+    for (;;) {
+      const pr = await send({ type: 'broker.preview', request: req });
+      p = pr?.preview;
+      if (!pr?.ok || !p?.ok) {
+        closeReview();
+        toast(`Not possible: ${p?.message ?? pr?.error ?? 'unknown error'}${again ? ' Nothing was changed; what you chose is still here.' : ''}`);
+        await refresh();
+        return;
+      }
+      fillReview(req, p);
+      const choice = await reviewChoice(req, p.requiresApproval, again);
+      if (choice === 'again') {
+        // Time ran out: the same change as a new request, checked against the current state again, in the same dialog.
+        req = freshRequest(req);
+        again = true;
+        $('review-time').textContent = 'Checking it again…';
+        continue;
+      }
+      if (choice === 'cancel') {
+        // Said a moment later, once the focus is back on the control that opened the review: a screen reader can cut
+        // off a message given while the focus is still moving.
+        setTimeout(() => toast('Cancelled. Nothing changed.'), 600);
+        return;
+      }
+      break;
     }
     if (p.requiresApproval) {
       const ar = await send({ type: 'broker.approve', request: req });
@@ -167,12 +282,44 @@ async function review(req: ActionRequest) {
   } finally {
     busy = false;
     await refresh();
+    restoreWorkspaceFocus(returnKey);
   }
+}
+
+// The sticky header's height changes with text size and wrapping; scroll padding follows it (see sidepanel.css).
+// So does the toast's at the bottom (WCAG 2.4.11): a control that gets focus is scrolled clear of both.
+{
+  const head = document.querySelector<HTMLElement>('.shell-head');
+  // When the header takes more than a fifth of the height (big zoom, narrow panel), it stops being sticky (see CSS).
+  const fit = () => {
+    if (!head) return;
+    const h = Math.ceil(head.getBoundingClientRect().height);
+    const loose = h > innerHeight / 5;
+    document.documentElement.dataset.headStatic = String(loose);
+    document.documentElement.style.setProperty('--sticky-head', `${loose ? 8 : h + 8}px`);
+  };
+  if (head) { new ResizeObserver(fit).observe(head); addEventListener('resize', fit); }
+  const t = $('toast');
+  new ResizeObserver(() => {
+    const h = t.textContent ? Math.ceil(t.getBoundingClientRect().height) + 12 : 0;
+    document.documentElement.style.setProperty('--toast-h', `${h}px`);
+    // A message that appears over the control that has focus moves that control up, clear of it.
+    const a = document.activeElement as HTMLElement | null;
+    if (h && a && a !== document.body && !a.closest('dialog')) {
+      const r = a.getBoundingClientRect();
+      if (r.bottom > innerHeight - h) a.scrollIntoView({ block: 'nearest' });
+    }
+  }).observe(t);
 }
 
 // ---------- rendering ----------
 const taskMap=new TaskMap($('task-map'),id=>{const obj=state?.collections.tasks?.find(t=>t.objectId===id);if(!obj)return;ui.selectedId=id;ui.draft=Object.fromEntries(Object.entries(obj.fields).map(([k,v])=>[k,String(v)]));ui.draftForId=id;ui.draftRevision=obj.revision;draw();});
+// While the review dialog is open, the panel behind it is inert: redraws wait until it closes. Redrawing behind the
+// dialog replaced the control that opened it, so closing the dialog put the focus at the top of the panel.
+let drawPending = false;
+$<HTMLDialogElement>('review').addEventListener('close', () => { if (drawPending) { drawPending = false; draw(); } });
 function draw() {
+  if ($<HTMLDialogElement>('review').open) { drawPending = true; return; }
   taskMap.update(state);
   const container = $('surface');
   $('surface-bar').hidden = !surface;
@@ -385,8 +532,14 @@ function showProposal() {
   $('proposal-outline').textContent = outline(proposal).join('\n');
   $('proposal-history').hidden = versions.length < 2;
   $('proposal-version').textContent = `Version ${versionIdx + 1} of ${versions.length}`;
-  ($('proposal-back') as HTMLButtonElement).disabled = versionIdx === 0;
-  ($('proposal-forward') as HTMLButtonElement).disabled = versionIdx === versions.length - 1;
+  const back = $('proposal-back') as HTMLButtonElement;
+  const forward = $('proposal-forward') as HTMLButtonElement;
+  const hadFocus = document.activeElement;
+  back.disabled = versionIdx === 0;
+  forward.disabled = versionIdx === versions.length - 1;
+  // A button that becomes disabled loses keyboard focus; keep focus in the version controls instead of dropping it.
+  if (hadFocus === back && back.disabled && !forward.disabled) forward.focus();
+  if (hadFocus === forward && forward.disabled && !back.disabled) back.focus();
   // Read-only preview: rendered with no-op handlers inside an inert container (no focus, no clicks, no writes).
   const noop = () => {};
   renderSurface($('proposal-preview'), proposal, {
@@ -464,6 +617,7 @@ function fillSettings() {
   $('textScaleOut').textContent = `${Math.round(profile.textScale * 100)}%`;
   (f.elements.namedItem('reducedMotion') as HTMLInputElement).checked = profile.reducedMotion;
   (f.elements.namedItem('keyboardFirst') as HTMLInputElement).checked = profile.keyboardFirst;
+  (f.elements.namedItem('singleKeyShortcuts') as HTMLInputElement).checked = profile.singleKeyShortcuts;
   (f.elements.namedItem('pauseApp') as HTMLInputElement).checked = !!profile.perApp[currentApp()]?.paused;
   $('pause-app-name').textContent = apps.find((a) => a.appId === currentApp())?.name ?? 'this app';
   const saved = profile.savedWorkspaces[currentApp()] ?? {};
@@ -502,6 +656,7 @@ $('settings').addEventListener('change', async (e) => {
   if (t.name === 'vocabulary') profile.vocabulary = t.value as Profile['vocabulary'];
   if (t.name === 'reducedMotion') profile.reducedMotion = t.checked;
   if (t.name === 'keyboardFirst') profile.keyboardFirst = t.checked;
+  if (t.name === 'singleKeyShortcuts') profile.singleKeyShortcuts = t.checked;
   if (t.name === 'pauseApp') profile.perApp[currentApp()] = { ...profile.perApp[currentApp()], paused: t.checked };
   await saveProfile();
   if (t.name === 'pauseApp') await refresh();
@@ -607,6 +762,15 @@ $('stop').addEventListener('click',()=>reader.stop());
 window.addEventListener('pagehide',()=>reader.stop());
 document.addEventListener('visibilitychange',()=>{if(document.hidden)reader.stop();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')reader.stop();});
+// Escape in the review dialog: close it here and mark the key handled. Left to the dialog's default, Chrome also
+// treats the key as unhandled, and a keyboard user who reached the side panel with F6 can be sent out of the panel.
+document.addEventListener('keydown', (e) => {
+  const dlg = document.getElementById('review') as HTMLDialogElement | null;
+  if (e.key !== 'Escape' || !dlg?.open) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dlg.close();
+}, true);
 chrome.storage.onChanged.addListener((c:any)=>{if(c.stopAll?.newValue)reader.stop();});
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',applyProfile);
 
@@ -694,9 +858,10 @@ chrome.storage.onChanged.addListener((changes: any) => {
   if (changes.stopAll) syncStop();
 });
 
-// Panel keyboard shortcuts (only when not typing).
+// Panel keyboard shortcuts (only when not typing). They are single keys, so Profile can turn them off (WCAG 2.1.4).
 document.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
+  if (!profile.singleKeyShortcuts) return;
   if (($('review') as HTMLDialogElement).open || $('panel-workspace').hidden || t.isContentEditable) return;
   if (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
   const surf = $('surface');
