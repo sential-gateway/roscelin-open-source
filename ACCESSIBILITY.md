@@ -13,6 +13,7 @@ These are automated checks of this repository's code. They ran on Chrome 158.0.8
 | Text size and narrow width | `npm run test:a11y` | At Roscelin's 200% text size, the panel and the workspace fit a 320 px wide panel without sideways scrolling |
 | Screen-reader noise | `npm run test:a11y` | The source line isn't repeated as a live announcement. Read aloud starts only when you ask, and never for an empty workspace. |
 | Colour contrast | `npm run check` | Text, field and focus colours meet WCAG 2.2 contrast ratios in the light, dark and high-contrast themes |
+| Layout audit | `npm run test:audit` | Every layout in the real side panel: names and ARIA references, one Tab stop per widget, contrast, 24 px targets, keyboard-only use, focus in the review dialog, dark, forced-colours and high-contrast modes, reduced motion, reflow at 320 px and 200% zoom, and text spacing |
 | Side panel use | `npm run test:panel` | Layouts, the review dialog, approvals, Stop, Profile and Activity, against the built-in test app |
 
 ### Not yet verified
@@ -29,7 +30,7 @@ We'll update this page when the first manual screen-reader pass is done.
 
 ## Known barriers and workarounds
 
-- **A long panel.** The setup (the Vikunja connection, AI layouts, browser inspection) sits above your workspace. If you've allowed Vikunja but haven't connected it, its connection form appears even when you're working in another app. **Workaround:** the first Tab stop is "Skip to adapted workspace". You can also connect Vikunja, or remove its site access in Chrome's extension settings.
+- **A long panel.** The setup (the Vikunja connection, AI layouts, browser inspection) sits above your workspace. **Workaround:** the first Tab stop is "Skip to adapted workspace".
 - **The workload map is optional and drawn on a canvas.** It's collapsed by default, and a table shows the same counts. You don't need the map for any task.
 - **Read aloud and dictation are local only.** Read aloud needs an English voice installed on your computer. Dictation needs your browser's on-device speech support and language pack. Neither falls back to a cloud service, so on some computers they won't work.
 - **AI layouts need a service you run yourself.** No AI service is included. Without one, Roscelin uses its built-in layouts, so nothing is lost.
